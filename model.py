@@ -8,12 +8,11 @@ from dgl.nn import SAGEConv
 
 class CustomLinear(nn.Linear):
     def __init__(self, in_features, out_features, bias=True):
-        super().__init__(in_features, out_features, bias)  # 先初始化父类，确保 weight 存在
-        self.reset_parameters()  # 重新初始化权重
+        super().__init__(in_features, out_features, bias)
+        self.reset_parameters()
 
     def reset_parameters(self):
-        """使用 Xavier Normal 初始化权重，bias 设为 0"""
-        nn.init.xavier_normal_(self.weight)  # 确保 weight 已经正确初始化
+        nn.init.xavier_normal_(self.weight)
         if self.bias is not None:
             nn.init.zeros_(self.bias)
 
@@ -70,7 +69,6 @@ class EdgeWeightUpdateLayer(nn.Module):
         self.edge_bn = nn.BatchNorm1d(hid_dim)
 
     def compute_edge_weights(self, edges):
-        # 如edges.src表示这条边的出发点，edges.dst表示这条边的目的点，对应的出发点的特征和目的点的特征可以直接获取
         src = edges.src['h']
         dst = edges.dst['h']
 
@@ -103,7 +101,6 @@ class EdgeWeightUpdateLayer(nn.Module):
          with graph.local_scope():
             src_feats = features
             dst_feats = features[:graph.num_dst_nodes()]
-            # 节点的特征，src和dst特征
             graph.srcdata['h'] = src_feats
             graph.dstdata['h'] = dst_feats
             out = dst_feats.clone()
@@ -146,7 +143,7 @@ class CustomConv(nn.Module):
         for i in range(self.layer_num):
             inter_results = []
             h = self.in_linears[i](blocks[0].srcdata['feature_{}'.format(i)])
-            inter_results.append(h[:final_num]) # h (3380, 128)，其中3380是节点数，128是隐藏层维度，节点数包含了目标节点+对应的邻居节点
+            inter_results.append(h[:final_num])
             h = self.edge_weight_update_layers[i](blocks[0], h, mode)
             if h.shape[0] == 1:
                 print(h.shape)

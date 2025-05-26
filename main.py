@@ -1,20 +1,20 @@
 import argparse
 import time
+
+import numpy as np
 from torch.utils.data import TensorDataset, DataLoader
-import torch, model, copy
+import torch, copy
+import model
 import dgl
-import torch.nn.functional as F
 import torch.nn as nn
 import utils, losses
 import warnings
-import numpy as np
 from train import train_pt, train_pl, train_nad, evaluation, get_pseudo_labels
-from sklearn.metrics import f1_score, roc_auc_score
 import datetime, os, sys
 warnings.filterwarnings("ignore")
-from pygod.metric import eval_roc_auc
 from name import *
 from params import parse_args
+
 
 def main(args, log_file):
 
@@ -22,21 +22,12 @@ def main(args, log_file):
 
     data = args.data
     seed = args.seed
-    utils.set_seed(seed)
-
-    p = set_paras(data)
-    args.dis_thd = p[0]
-    args.K = p[1]
-    args.layer_num = p[2]
-    args.f_epoch = p[3]
-    args.s_epoch = p[4]
-    args.t_epoch = p[5]
-
-    utils.set_seed(seed)
     hid_dim = args.hid_dim
     layer_num = args.layer_num
     drop_rate = args.drop_rate
     test_epoch = args.test_epoch
+
+    utils.set_seed(seed)
 
     print("Start loading data: {}".format(data))
     s = time.time()
@@ -65,10 +56,9 @@ def main(args, log_file):
     graph.ndata['normal_labeled_mask'] = normal_labeled_mask
     graph.ndata['all_mask'] = torch.ones_like(all_index).bool()
 
-    train_loader = DataLoader(train_index, batch_size=args.f_batch_size, shuffle=True, drop_last=True)
+    train_loader = DataLoader(train_index, batch_size=args.f_batch_size, shuffle=True)
     val_loader = DataLoader(val_index, batch_size=args.t_batch_size_for_true, shuffle=False, drop_last=False)
     test_loader = DataLoader(test_index, batch_size=100000, shuffle=False, drop_last=False)
-    all_loader = DataLoader(all_index, batch_size=args.f_batch_size, shuffle=True, drop_last=False)
 
     gnn = model.Model(graph.ndata['feature'].shape[1], hid_dim, num_class, layer_num, drop_rate, args.K)
 
@@ -88,12 +78,10 @@ def main(args, log_file):
     sampler = dgl.dataloading.MultiLayerFullNeighborSampler(1)
 
     best_auc, best_f1, best_AP = 0, 0, 0
-    best_parity, best_equality = 1, 1
+    best_parity, best_equality, best_asp = 1, 1, 1
     total_acc = 0
     total_fair = 10
     best_epoch = 0
-    best_features = None
-    best_sensitive = None
 
     gnn.to(device)
     graph = graph.to(device)
@@ -126,7 +114,6 @@ def main(args, log_file):
         if loss_all < loss_best:
             loss_best = loss_all
             best_model = copy.deepcopy(gnn.state_dict())
-            # print("Best model copied at epoch {}".format(epoch))
 
     # pseudo-labeling
     unlabeled_index = unlabeled_index.to(device)
@@ -151,7 +138,7 @@ def main(args, log_file):
     k_labels, _ = utils.cluster(gnn, graph, sampler, normal_labeled_index, device, args.K, seed)
     k_labels = torch.LongTensor(k_labels).to(device)
 
-    k_label_all = torch.full_like(true_labels, args.K, dtype=k_labels.dtype)# 将异常的节点的标签设置为K，这样就取不到了
+    k_label_all = torch.full_like(true_labels, args.K, dtype=k_labels.dtype)
     k_label_all[true_labels == 0] = k_labels
 
     labeled_dataset = TensorDataset(train_index, true_labels, k_label_all)
@@ -167,7 +154,7 @@ def main(args, log_file):
         threshold = GERMAN_CONTAMINATION
     elif args.data == 'bail':
         threshold = BAIL_CONTAMINATION
-
+    TSP = utils.get_true_sp(data)
     for epoch in range(args.t_epoch):
         s = time.time()
         loss, labeled_loss, dis_loss, pseudo_loss = train_nad(gnn, t_optimizer, t_criterion, graph, sampler, labeled_loader, pseudo_loader, device, args.K)
@@ -177,49 +164,39 @@ def main(args, log_file):
 
         s = time.time()
         val_auc, val_f1, val_AP, val_parity, val_equality = evaluation(gnn, graph, sampler, val_loader, device, threshold)
+        val_asp = np.abs(val_parity - TSP)
         e = time.time()
-        print(f"Val AUC: {val_auc:.4f}, Val_F1: {val_f1:.4f}, Val_Parity: {val_parity:.4f}, Val_Equality: {val_equality:.4f}, time cost: {e - s:.4f}")
-        utils.log_info(log_file, f"Val AUC: {val_auc:.4f}, Val_F1: {val_f1:.4f}, Val_Parity: {val_parity:.4f}, Val_Equality: {val_equality:.4f}, time cost: {e - s:.4f}")
+        print(f"Val AUC: {val_auc:.4f}, Val_F1: {val_f1:.4f}, Val_AP: {val_AP:.4f}, Val_Parity: {val_parity:.4f}, Val_ASP: {val_asp:.4f}, Val_Equality: {val_equality:.4f}, time cost: {e - s:.4f}")
+        utils.log_info(log_file, f"Val AUC: {val_auc:.4f}, Val_F1: {val_f1:.4f}, Val_Parity: {val_parity:.4f}, Val_ASP: {val_asp:.4f}, Val_Equality: {val_equality:.4f}, time cost: {e - s:.4f}")
 
         s = time.time()
-        test_auc, test_f1, test_AP, test_parity, test_equality, features, sensitive = \
-            evaluation(gnn, graph, sampler, test_loader, device, threshold, args.tsne)
+        test_auc, test_f1, test_AP, test_parity, test_equality= \
+            evaluation(gnn, graph, sampler, test_loader, device, threshold)
+        test_asp = np.abs(test_parity - TSP)
         e = time.time()
-        print(f"Test AUC: {test_auc:.4f}, AP: {test_AP:.4f}, Test_F1: {test_f1:.4f}, Test_Parity: {test_parity:.4f}, Test_Equality: {test_equality:.4f}, time cost: {e - s:.4f}")
-        utils.log_info(log_file, f"Test AUC: {test_auc:.4f}, AP: {test_AP:.4f}, Test_F1: {test_f1:.4f}, Test_Parity: {test_parity:.4f}, Test_Equality: {test_equality:.4f}, time cost: {e - s:.4f}")
-
-
-        if total_acc <= (val_auc + val_f1 + val_AP - val_parity - val_equality):
-            total_acc = val_auc + val_f1 + val_AP - val_parity - val_equality
-            best_epoch = epoch + 1
-            best_auc = test_auc
-            best_AP = test_AP
-            best_f1 = test_f1
-            best_parity = test_parity
-            best_equality = test_equality
-            best_features = features
-            best_sensitive = sensitive
-
-    if args.tsne:
-        utils.tsne_vis(best_features, best_sensitive, args.data)
-    print(f"Best epoch: {best_epoch}, AUC: {best_auc:.4f}, AP: {best_AP:.4f}, F1: {best_f1:.4f}, Parity: {best_parity:.4f}, Equality: {best_equality:.4f}")
-    utils.log_info(log_file, f"Best epoch: {best_epoch}, AUC: {best_auc:.4f}, AP: {best_AP:.4f}, F1: {best_f1:.4f}, Parity: {best_parity:.4f}, Equality: {best_equality:.4f}")
+        print(f"Test AUC: {test_auc:.4f}, AP: {test_AP:.4f}, Test_F1: {test_f1:.4f}, Test_Parity: {test_parity:.4f}, Test_ASP: {test_asp:.4f}, Test_Equality: {test_equality:.4f}, time cost: {e - s:.4f}")
+        utils.log_info(log_file, f"Test AUC: {test_auc:.4f}, AP: {test_AP:.4f}, Test_F1: {test_f1:.4f}, Test_Parity: {test_parity:.4f}, Test_ASP: {test_asp:.4f}, Test_Equality: {test_equality:.4f}, time cost: {e - s:.4f}")
 
 
 if __name__ == '__main__':
-    for dtaname in [TWITTER]: # BAIL, CREDIT,
-        args = parse_args()
-        args.data = dtaname
-        now = datetime.datetime.now()
-        time_str = now.strftime("%Y-%m-%d_%H-%M-%S")
-        file_name = f"{args.data}_{time_str}.txt"
-        # set log file
-        log_file = os.path.join('./logs', file_name)
-        with open(log_file, 'w') as f:
-            f.write(f"K: {args.K}, layer_num: {args.layer_num}, f_epoch: {args.f_epoch}, s_epoch: {args.s_epoch}, t_epoch: {args.t_epoch}, Data: {args.data}, Seed: {args.seed}, Hid_dim: {args.hid_dim}, Drop_rate: {args.drop_rate}, Test_epoch: {args.test_epoch}\n")
-        s = time.time()
-        main(args, log_file)
-        print(f"Total time cost: {time.time() - s:.4f}s")
+    args = parse_args()
+    p = set_paras(args.data)
+    args.dis_thd = p[0]
+    args.K = p[1]
+    args.layer_num = p[2]
+    args.f_epoch = p[3]
+    args.s_epoch = p[4]
+    args.t_epoch = p[5]
+    now = datetime.datetime.now()
+    time_str = now.strftime("%Y-%m-%d_%H-%M-%S")
+    file_name = f"{args.data}_{time_str}.txt"
+    # set log file
+    log_file = os.path.join('./logs', file_name)
+    with open(log_file, 'w') as f:
+        f.write(f"K: {args.K}, layer_num: {args.layer_num}, f_epoch: {args.f_epoch}, s_epoch: {args.s_epoch}, t_epoch: {args.t_epoch}, Data: {args.data}, Seed: {args.seed}, Hid_dim: {args.hid_dim}, Drop_rate: {args.drop_rate}, Test_epoch: {args.test_epoch}\n")
+    s = time.time()
+    main(args, log_file)
+    print(f"Total time cost: {time.time() - s:.4f}s")
 
 
 

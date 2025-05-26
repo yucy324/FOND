@@ -100,7 +100,6 @@ def load_data(data, layer_num):
             torch.LongTensor(all_index), torch.LongTensor(unlabeled_index))
 
 def fair_metric(pred, labels, sens):
-    # 确保 pred 是一维向量（异常概率）
     if len(pred.shape) == 2:
         pred = pred[:, 1]
 
@@ -117,7 +116,6 @@ def fair_metric(pred, labels, sens):
             return 0  # or np.nan, or 0
         return np.sum(values[mask]) / count
 
-    # 计算各项指标
     avg_s0 = safe_avg(pred, idx_s0)
     avg_s1 = safe_avg(pred, idx_s1)
     parity = abs(avg_s0 - avg_s1) if avg_s0 is not None and avg_s1 is not None else None
@@ -150,62 +148,24 @@ def log_info(log_file, info):
     with open(log_file, 'a') as f:
         f.write(info + '\n')
 
-def tsne_vis(features, sensitive, dataset_name):
-    # 判断是否在GPU上
-    if features.is_cuda:
-        features = features.cpu().numpy()
-    y_classes = sensitive  # 如果已经是 [0,1] 就直接用
 
-    # 选择每个类别最多 samples_per_class 个样本
-    if len(sensitive) < 2000:
-        samples_per_class = len(sensitive)
-    else:
-        samples_per_class = 2000
-    selected_samples = []
-    labels_int = []
+def get_true_sp(dataset):
+    path = f'{DATADIR}/{dataset}/{dataset}.bin'
+    test_idx = np.loadtxt(f'{DATADIR}/{dataset}/{dataset}_test.txt', dtype=np.int64)
+    graphs = load_graphs(path)[0][0]
+    sens = graphs.ndata['sensitive'][test_idx].numpy()
+    labels = graphs.ndata['label'][test_idx].numpy()
 
-    for class_label in range(2):  # 两个敏感属性值：0 和 1
-        class_indices = np.where(y_classes == class_label)[0]
-        # 防止某一类样本少于 samples_per_class
-        selected_indices = class_indices[:samples_per_class]
-        selected_samples.append(features[selected_indices])
-        labels_int.append(y_classes[selected_indices])
+    idx_s0 = sens == 0
+    idx_s1 = sens == 1
 
-    selected_samples = np.vstack(selected_samples)
-    labels_int = np.hstack(labels_int)
+    parity = abs(sum(labels[idx_s0]) / sum(idx_s0) -
+                 sum(labels[idx_s1]) / sum(idx_s1))
 
-    # t-SNE 降维
-    tsne = TSNE(n_components=2, random_state=42, perplexity=30)
-    features_tsne = tsne.fit_transform(selected_samples)
+    idx_s0_y1 = np.bitwise_and(idx_s0, labels == 1)
+    idx_s1_y1 = np.bitwise_and(idx_s1, labels == 1)
 
-    # 可视化
-    plt.figure(figsize=(10, 8))
-    custom_colors = ['#59D898', '#557BE4']  # 绿色 & 蓝色
-    custom_cmap = ListedColormap(custom_colors)
-
-    scatter = plt.scatter(
-        features_tsne[:, 0],
-        features_tsne[:, 1],
-        c=labels_int,
-        cmap=custom_cmap,
-        s=5,
-        alpha=0.5
-    )
-
-    # 去掉坐标轴 & 网格线
-    ax = plt.gca()
-    ax.tick_params(axis='both', which='both',
-                   bottom=False, top=False, left=False, right=False,
-                   labelbottom=False, labelleft=False)
-    ax.grid(False)
-
-    # 显示
-    # plt.show()
-
-    # 保存为 PDF / SVG 可选
-    plt.savefig(f"{dataset_name}_tsne_sensitive_vis.svg", format='svg')
-
-
+    return parity
 
 
 

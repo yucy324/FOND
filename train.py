@@ -14,7 +14,6 @@ def train_pt(gnn, optimizer, criterion, graph, sampler, data_loader, device):
     loss_all = 0
     for index in data_loader:
         index = index.to(device)
-        # input_nodes表示与目标节点（output_nodes）相连的输入节点
         input_nodes, output_nodes, subgraphs = sampler.sample_blocks(graph, index)
 
         features = subgraphs[0].dstdata['feature'].to(device)
@@ -75,15 +74,11 @@ def get_pseudo_labels(gnn, graph, sampler, unlabeled_loader, k_centers, dis_thre
 
             # first filetering
             features, probs_1 = gnn(blocks, return_class_logits='C1', mode='second', return_feat=True)
-            pred = probs_1.data.max(1)[1] # 这里是分类任务，所以1是我们需要分类的维度
+            pred = probs_1.data.max(1)[1]
             softmax_probs_1 = F.softmax(probs_1)
             probs_2 = gnn(blocks, return_class_logits='C2', mode='second')
             softmax_probs_2 = F.softmax(probs_2.view(softmax_probs_1.size(0), 2, -1), dim=1)
             tmp_range = torch.range(0, softmax_probs_1.size(0) - 1).long().cuda()
-            # 0是C1中判断为未知的类别，如果是1的则表示已知类别，这与losses.py的label_ova函数对齐
-            # pred此时是id值，表示样本被C1（close set 分类器）分类之后，得到的最接近的类比
-            # 将pred拿过来，因为在C2中，会得到该样本在所有类上的一个分类情况，找到由C1认为是最接近的那一类对应的预测值与0.5比较，大于0.5则认为是异常样本
-            # 实际上，open set分类器的目的就是来判断是否属于某一类的，无论是标签数据还是未标签数据
             pred_2 = softmax_probs_2.data[tmp_range, 0, pred]
             abnormal_index = torch.where(pred_2 > 0.5)[0] # 如果未知类别的概率大于0.5，则认为是异常样本
 
@@ -125,8 +120,6 @@ def train_nad(gnn, optimizer, criterion, graph, sampler, labeled_loader, pseudo_
         labeled_features, labeled_probs = gnn(subgraphs_l, mode='third', return_feat=True)
         labeled_loss = criterion(labeled_probs, labeled_target)
 
-        # minimize the distance，target一致，k_label一致，sensitive不同，分为两类
-        # 只对正常类节点做计算，对异常类节点不做计算，因为异常类节点的k_label设置为K，不参与计算
         labeled_sensitive = subgraphs_l[-1].dstdata['sensitive']
         dis_loss = losses.conditional_prototype(labeled_features, labeled_target, labeled_k_label, labeled_sensitive, K)
 
@@ -141,7 +134,7 @@ def train_nad(gnn, optimizer, criterion, graph, sampler, labeled_loader, pseudo_
         optimizer.step()
     return loss_all / len(pseudo_loader), labeled_loss_l_all / len(pseudo_loader), dis_loss_all / len(pseudo_loader), pseudo_loss_all / len(pseudo_loader)
 
-def evaluation(gnn, graph, sampler, data_loader, device, threshold, tsne=False):
+def evaluation(gnn, graph, sampler, data_loader, device, threshold):
     gnn.eval()
     probs_list = []
     targets_list = []
@@ -154,11 +147,7 @@ def evaluation(gnn, graph, sampler, data_loader, device, threshold, tsne=False):
             _, _, blocks = sampler.sample_blocks(graph, index)
             targets = blocks[-1].dstdata['label']
             sensitive = blocks[-1].dstdata['sensitive']
-            if tsne:
-                features, probs = gnn(blocks, mode='third', return_feat=True)
-                feautres_list.append(features)
-            else:
-                probs = gnn(blocks, mode='third')
+            probs = gnn(blocks, mode='third')
 
             targets_list.append(targets)
             sensitive_list.append(sensitive)
@@ -185,8 +174,5 @@ def evaluation(gnn, graph, sampler, data_loader, device, threshold, tsne=False):
 
     parity, equality = utils.fair_metric(preds, targets, sensitive)
 
-    if tsne:
-        feautres_all = torch.cat(feautres_list, dim=0)
-        return auc, f1, AP, parity, equality, feautres_all, sensitive
-    else:
-        return auc, f1, AP, parity, equality
+    return auc, f1, AP, parity, equality
+
